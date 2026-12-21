@@ -67,6 +67,9 @@ class PushedWalk(TypedDict):
     link_relations: list[str]  # RECORD_LINK relations a walk follows one hop out of a root
     depth: int  # PARENT_CHILD levels below a root that count
     record_types: list[str]  # the record types a walk enters; every other record ends it
+    link_direction: str  # "out", "in" or "any": the direction of the link hop
+    root_children: bool  # whether the roots' own PARENT_CHILD children are walked
+    max_nodes: int  # records the walk reads at most
 
 
 class PushedFacts(TypedDict, total=False):
@@ -78,6 +81,8 @@ class PushedFacts(TypedDict, total=False):
     organizations: list[str]
     all_organizations: bool
     links: list[str]
+    # Each row carries ``parentIds``: its PARENT_CHILD parents of its own family, which the engine admits.
+    parents: bool
 
 
 class Pushdown(TypedDict, total=False):
@@ -256,7 +261,9 @@ def _push(cond: object, out: dict[str, Any]) -> None:
         if resolved.walk is not None:
             walk = resolved.walk
             out["walk"] = PushedWalk(ids=list(walk.root_ids), link_relations=list(walk.link_relations),
-                                     depth=walk.depth, record_types=sorted(walk.record_types))
+                                     depth=walk.depth, record_types=sorted(walk.record_types),
+                                     link_direction=walk.link_direction, root_children=walk.root_children,
+                                     max_nodes=walk.max_nodes)
 
 
 def _facts(query: RecordQuery) -> PushedFacts:
@@ -287,6 +294,8 @@ def _facts(query: RecordQuery) -> PushedFacts:
         facts["person_edges"] = list(role_edges(by.person_role))
     if by is not None and by.organization:
         facts["all_organizations"] = True
+    if query.reads_parents:
+        facts["parents"] = True
     return facts
 
 

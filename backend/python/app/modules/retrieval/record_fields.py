@@ -48,6 +48,9 @@ class Store(str, Enum):
     PROJECT = "project"  # the Project node the record IS_OF_TYPE
     WORK = "work"  # the Ticket or Project node, whichever the record has
     EDGE = "edge"
+    # The record's PARENT_CHILD parent of its own family, read with the row and kept only once the access check
+    # admits it: a parent the asker cannot open reads as no parent.
+    PARENT = "parent"
     DERIVED = "derived"  # computed from other fields, never stored
 
 
@@ -143,6 +146,10 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="an organisation the record is for or names"),
     RecordField("linked_to", FieldKind.RECORD, Store.EDGE, None, None,
                 description="another record this one links to, in either direction"),
+    RecordField("parent", FieldKind.RECORD, Store.PARENT, None, None, row_key="parent",
+                description="the record directly above this one in its source's hierarchy (a story's epic, a "
+                            'sub-task\'s story, a page\'s parent page): "in": [record ids] is their direct children '
+                            '(as inside at depth 1), "missing": true is records with no parent you can open'),
 )}
 
 # Fields only an extension's resolution names, never offered to the model. They
@@ -163,6 +170,12 @@ FIELD_ALIASES: dict[str, str] = {
     "fix_version": "release", "fix_versions": "release", "releases": "release",
     "sprint": "iteration", "cycle": "iteration", "iterations": "iteration", "story_points": "points",
 }
+# Words a question uses for the hierarchy; ``describe`` answers them with how to ask for it. Not field aliases: a
+# child is the inverse of a parent, so ``{"field": "child"}`` must not read as ``parent``.
+HIERARCHY_WORDS: frozenset[str] = frozenset({
+    "parent", "epic", "epics", "sub-task", "sub-tasks", "subtask", "subtasks", "sub_task", "sub_tasks", "child",
+    "children", "sub-issue", "sub-issues", "subissue", "subissues", "sub_issue", "sub_issues",
+})
 # ``story`` is not a record type, it is an item_type.
 RECORD_TYPE_ALIASES: dict[str, str] = {"ISSUE": "TICKET"}
 LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values() if f.multi)
@@ -263,6 +276,7 @@ __all__ = [
     "EDGES_FROM_PERSON",
     "FIELDS",
     "FIELD_ALIASES",
+    "HIERARCHY_WORDS",
     "LIST_FIELDS",
     "ORGANIZATION_EDGES",
     "PERSON_EDGES",

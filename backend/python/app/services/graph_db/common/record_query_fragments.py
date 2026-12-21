@@ -74,8 +74,46 @@ class RecordQueryFragments(Protocol):
         """Fact fragment: ``alias`` is each admitted record, from the ids bound as ``param``."""
         ...
 
+    def same_family(self, child: str, parent: str, param: str) -> str:
+        """Key fragment: ``child`` and ``parent`` are of one record-type family; ``param`` holds the families
+        (``record_types.family_type_sets``), each a list of record types."""
+        ...
 
-_KINDS: dict[str, FragmentKind] = {"live_record": FragmentKind.KEYS, "admitted_records": FragmentKind.FACTS}
+
+@runtime_checkable
+class HierarchyFragments(Protocol):
+    """The walk and parent fragments of a dialect whose provider serves the hierarchy."""
+
+    def walk_link_hop(self, root: str, member: str, edge: str, direction: str) -> str:
+        """Key fragment: the pattern from ``root`` to ``member`` over one record link ``edge``, in ``direction``
+        ("out": root to member, "in": member to root, "any")."""
+        ...
+
+    def parent_ids(self, alias: str, param: str, *, admitted: AdmittedIds) -> str:
+        """Fact fragment: the ids of the PARENT_CHILD parents of each admitted record ``alias`` that are of its own
+        family (``param`` holds the families), at most ``PARENTS_PER_ROW``. Ids only, so the engine admits each
+        before it reads anything of it."""
+        ...
+
+
+# Parents read per row: a record of a tree has one; more says the source wrote a diamond.
+PARENTS_PER_ROW = 5
+_DIRECTIONS = ("out", "in", "any")
+
+_KINDS: dict[str, FragmentKind] = {
+    "live_record": FragmentKind.KEYS, "admitted_records": FragmentKind.FACTS, "same_family": FragmentKind.KEYS,
+}
+_HIERARCHY_KINDS: dict[str, FragmentKind] = {
+    **_KINDS, "walk_link_hop": FragmentKind.KEYS, "parent_ids": FragmentKind.FACTS,
+}
+
+
+def _direction(direction: str) -> str:
+    # The direction is spelled into the query text, so only a member of the closed set reaches it.
+    for known in _DIRECTIONS:
+        if known == direction:
+            return known
+    raise ValueError(f"not a link direction: {direction!r}")
 
 
 def _ids(admitted: AdmittedIds) -> list[str]:
@@ -89,7 +127,7 @@ def _ids(admitted: AdmittedIds) -> list[str]:
 
 class CypherFragments:
     dialect = Dialect.CYPHER
-    KINDS = _KINDS
+    KINDS = _HIERARCHY_KINDS
 
     def live_record(self, alias: str) -> str:
         return cypher_live_record(alias)
@@ -99,10 +137,23 @@ class CypherFragments:
         return FactScope(f"UNWIND ${param} AS {alias}_id WITH DISTINCT {alias}_id "
                          f"MATCH ({alias}:Record {{id: {alias}_id}})", {param: ids})
 
+    def same_family(self, child: str, parent: str, param: str) -> str:
+        return f"any(fam IN ${param} WHERE {child}.recordType IN fam AND {parent}.recordType IN fam)"
+
+    def walk_link_hop(self, root: str, member: str, edge: str, direction: str) -> str:
+        left, right = {"out": ("-", "->"), "in": ("<-", "-"), "any": ("-", "-")}[_direction(direction)]
+        return f"({root}){left}[{edge}:RECORD_LINK]{right}({member}:Record)"
+
+    def parent_ids(self, alias: str, param: str, *, admitted: AdmittedIds) -> str:
+        _ids(admitted)
+        return (f"[(par:Record)-[pr:NODE_RELATION]->({alias}) WHERE pr.relationshipType = 'PARENT_CHILD' "
+                f"AND par.orgId = {alias}.orgId AND {cypher_live_record('par')} "
+                f"AND {self.same_family(alias, 'par', param)} | par.id][..{PARENTS_PER_ROW}]")
+
 
 class AqlFragments:
     dialect = Dialect.AQL
-    KINDS = _KINDS
+    KINDS = _HIERARCHY_KINDS
 
     def live_record(self, alias: str) -> str:
         return aql_live_record(alias)
@@ -112,6 +163,22 @@ class AqlFragments:
         return FactScope(f"FOR {alias}_id IN @{param} "
                          f"LET {alias} = DOCUMENT({CollectionNames.RECORDS.value}, {alias}_id) "
                          f"FILTER {alias} != null", {param: ids})
+
+    def same_family(self, child: str, parent: str, param: str) -> str:
+        return (f"LENGTH(FOR fam IN @{param} FILTER {child}.recordType IN fam AND {parent}.recordType IN fam "
+                "LIMIT 1 RETURN 1) > 0")
+
+    def walk_link_hop(self, root: str, member: str, edge: str, direction: str) -> str:
+        keyword = {"out": "OUTBOUND", "in": "INBOUND", "any": "ANY"}[_direction(direction)]
+        return f"FOR {member}, {edge} IN 1..1 {keyword} {root} {CollectionNames.RECORD_LINKS.value}"
+
+    def parent_ids(self, alias: str, param: str, *, admitted: AdmittedIds) -> str:
+        _ids(admitted)
+        return (f"(FOR par, pr IN 1..1 INBOUND {alias} {CollectionNames.NODE_RELATIONS.value} "
+                f'FILTER pr.relationshipType == "PARENT_CHILD" '
+                f'AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", par) AND par.orgId == {alias}.orgId '
+                f"AND {aql_live_record('par')} AND {self.same_family(alias, 'par', param)} "
+                f"LIMIT {PARENTS_PER_ROW} RETURN par._key)")
 
 
 class SqlFragments:
@@ -128,6 +195,11 @@ class SqlFragments:
         return FactScope(f"{alias}.coll = '{CollectionNames.RECORDS.value}' AND {alias}.id = ANY({param}::text[])",
                          {param: ids})
 
+    def same_family(self, child: str, parent: str, param: str) -> str:
+        """``param`` is a jsonb array of arrays of record types."""
+        return (f"EXISTS (SELECT 1 FROM jsonb_array_elements({param}::jsonb) AS fam(types) "
+                f"WHERE fam.types ? ({child}.doc->>'recordType') AND fam.types ? ({parent}.doc->>'recordType'))")
+
 
 FRAGMENTS: dict[Dialect, RecordQueryFragments] = {
     b.dialect: b for b in (CypherFragments(), AqlFragments(), SqlFragments())
@@ -139,14 +211,25 @@ def fragments_for(dialect: Dialect) -> RecordQueryFragments:
     return FRAGMENTS[Dialect(dialect)]
 
 
+def hierarchy_fragments_for(dialect: Dialect) -> HierarchyFragments:
+    """The walk and parent builder for ``dialect``; a TypeError for a dialect whose provider does not serve them."""
+    builder = FRAGMENTS[Dialect(dialect)]
+    if not isinstance(builder, HierarchyFragments):
+        raise TypeError(f"{dialect} builds no hierarchy fragments")
+    return builder
+
+
 __all__ = [
     "FRAGMENTS",
+    "PARENTS_PER_ROW",
     "AqlFragments",
     "CypherFragments",
     "Dialect",
     "FactScope",
     "FragmentKind",
+    "HierarchyFragments",
     "RecordQueryFragments",
     "SqlFragments",
     "fragments_for",
+    "hierarchy_fragments_for",
 ]

@@ -29,6 +29,7 @@ from pydantic import (
 from app.modules.attributes.keys import KEY_SEPARATOR, is_well_formed
 from app.modules.retrieval.record_fields import (
     FIELDS,
+    HIERARCHY_WORDS,
     FieldKind,
     Store,
     canonical_field,
@@ -57,6 +58,8 @@ MAX_PHRASES = 5
 MIN_PHRASE_CHARS, MAX_PHRASE_CHARS = 2, 200
 TEXT_NESTED_MSG = "text applies to the whole query, beside where; ask one query per alternative"
 _RANGE_KINDS = (FieldKind.DATE, FieldKind.NUMBER)
+# The field ``describe`` keeps for a hierarchy word.
+HIERARCHY_DESCRIBED = "parent"
 _LIST_KINDS = (FieldKind.VALUE, FieldKind.TEXT, FieldKind.RECORD)
 _DAY_MS = 86_400_000
 
@@ -513,7 +516,7 @@ class GroupBy(_Strict):
         if sum(chosen) != 1:
             raise ValueError("group_by takes exactly one of field, person_role/by_person, organization, month")
         if self.field is not None and not is_attribute_key(self.field) and field(self.field).kind not in (
-                FieldKind.VALUE, FieldKind.TEXT):
+                FieldKind.VALUE, FieldKind.TEXT) and field(self.field).store is not Store.PARENT:
             raise ValueError(f"group by {self.field} is not possible; group by a value field or use month")
         if self.month is not None and field(self.month).kind is not FieldKind.DATE:
             raise ValueError(f"month needs a date field, not {self.month}")
@@ -538,9 +541,16 @@ def _is_container(cond: object) -> bool:
     return isinstance(cond, FieldCondition) and cond.field == "container"
 
 
+def walks_to_parent(cond: object) -> bool:
+    """A ``parent in [ids]`` condition: the engine runs it as the hierarchy walk at depth 1."""
+    return (isinstance(cond, FieldCondition) and not cond.attribute and cond.in_ is not None
+            and field(cond.field).store is Store.PARENT)
+
+
 def _top_level_only(cond: object) -> bool:
     """Conditions the provider applies to the scan and the evaluator cannot decide nested."""
-    return isinstance(cond, (EntityCondition, MentionCondition, ExtensionCondition)) or _is_container(cond)
+    return (isinstance(cond, (EntityCondition, MentionCondition, ExtensionCondition)) or _is_container(cond)
+            or walks_to_parent(cond))
 
 
 class TextPart(_Strict):
@@ -669,7 +679,7 @@ class RecordQuery(_Strict):
 
         if any(nested(c) for c in self.where if not _top_level_only(c)):
             raise ValueError(
-                "an entity, container, mentions or "
+                "an entity, container, mentions, parent in or "
                 + "".join(f"{n}, " for n in _extension_conditions())
                 + "condition goes in the top-level where list, not inside all_of, any_of or not"
             )
@@ -692,6 +702,9 @@ class RecordQuery(_Strict):
         kept: list[str] = []
         for raw in names:
             name = " ".join(str(raw).split())
+            if name.lower() in HIERARCHY_WORDS:
+                # Answered with how to ask for the hierarchy, never looked up as an attribute.
+                name = HIERARCHY_DESCRIBED
             try:
                 name = canonical_field(name)
             except ValueError:
@@ -699,11 +712,24 @@ class RecordQuery(_Strict):
                     raise ValueError(f"describe takes a field name or an attribute name of at most "
                                      f"{MAX_ATTRIBUTE_LOOKUP_CHARS} characters") from None
             else:
-                if FIELDS[name].kind not in (FieldKind.VALUE, FieldKind.TEXT):
+                if FIELDS[name].kind not in (FieldKind.VALUE, FieldKind.TEXT) and FIELDS[name].store is not Store.PARENT:
                     raise ValueError(f"describe lists values of value fields; {name} is {FIELDS[name].kind.value}")
             if name not in kept:
                 kept.append(name)
         return kept
+
+    @property
+    def asks_for_hierarchy(self) -> bool:
+        """Whether ``describe`` names the hierarchy: its answer says how to ask for it."""
+        return HIERARCHY_DESCRIBED in self.describe
+
+    @property
+    def reads_parents(self) -> bool:
+        """Whether a condition or the grouping reads each record's parent, which the rows then carry."""
+        named = [c.field for c in walk_conditions(self.where) if isinstance(c, FieldCondition) and not c.attribute]
+        if self.group_by is not None and self.group_by.field is not None:
+            named.append(self.group_by.field)
+        return any(not is_attribute_key(n) and field(n).store is Store.PARENT for n in named)
 
     @property
     def attribute_lookups(self) -> list[str]:
@@ -744,6 +770,16 @@ class RecordQueryResult(BaseModel):
     # Matched records that do not carry the aggregate's field, so are not in ``value``.
     value_missing: int = 0
     groups: list[Group] = Field(default_factory=list)
+    # More distinct keys than one query holds: the groups are the top among the keys held.
+    groups_capped: bool = False
+    # Matched rows in a group not shown, so a single-valued breakdown adds up to the total; set where the
+    # grouping reconciles.
+    other: Group | None = None
+    # Lines that withhold "exact" from the total (a zero the source has not confirmed, a re-sync in progress).
+    not_exact: list[str] = Field(default_factory=list)
+    # The count stopped (deadline, ceiling, a walk's bound) before it admitted any record: it says nothing about how
+    # many match, so the answer states no number.
+    stopped_before_any: bool = False
     # Rows an organisation grouping puts in no group, by reason; never in ``groups``.
     unassigned: list[Group] = Field(default_factory=list)
     unknown: dict[str, int] = Field(default_factory=dict)
@@ -825,4 +861,5 @@ __all__ = [
     "day_start_ms",
     "is_attribute_key",
     "walk_conditions",
+    "walks_to_parent",
 ]

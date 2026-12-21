@@ -88,10 +88,16 @@ from app.modules.retrieval.record_query.model import (
     RecordQuery,
     RecordQueryResult,
     walk_conditions,
+    walks_to_parent,
 )
 from app.modules.retrieval.record_query.number_class import NumberClass
 from app.modules.retrieval.record_query.number_class import label as number_label
 from app.modules.retrieval.record_query.paging import NEWEST
+from app.modules.retrieval.record_query.policy import (
+    HIERARCHY_GUIDE,
+    STOPPED_BEFORE_ANY_MSG,
+    TOP_GROUPS_CAPPED,
+)
 from app.modules.retrieval.record_query.recall import (
     MAX_POSSIBLE_SHOWN,
     RECALL_TOP_K,
@@ -273,6 +279,8 @@ def _resolve_ids(query: RecordQuery, state: ChatState) -> None:
         elif isinstance(cond, ExtensionCondition):
             ext = registry().conditions[cond.name]
             cond.value = ext.with_record_ids(cond.value, [shortener.resolve(i) for i in ext.record_ids(cond.value)])
+        elif walks_to_parent(cond):
+            cond.in_ = [shortener.resolve(i) for i in cond.in_ or ()]
 
 
 def _errors(exc: ValidationError) -> str:
@@ -380,8 +388,9 @@ async def execute_find_records(
         return False, LOOKUP_FAILED_MSG
     if by_id and not result.total:
         # An id whose records the user cannot read must read as an id that names nothing:
-        # "approximate" would say the scan stopped among its unreadable candidates.
+        # "approximate" would say the scan stopped among its unreadable candidates, and so would the stopped line.
         result.approximate = False
+        result.stopped_before_any = False
     recall = None if _no_recall(query) else await finish_recall(
         state["graph_provider"], context, result, recall_task, correlation_id=qid,
         people_and_companies=policy.people_and_companies,
@@ -626,7 +635,8 @@ def _names_by_id(conditions: list[Any]) -> bool:
     """Whether the caller named a person, organisation, entity or linked record
     by id; a person given by name is resolved later, and only to someone shown."""
     by_id = (OrganizationCondition, EntityCondition, LinkCondition, ExtensionCondition)
-    return any((isinstance(c, PersonCondition) and c.person.ids) or isinstance(c, by_id) for c in conditions)
+    return any((isinstance(c, PersonCondition) and c.person.ids) or isinstance(c, by_id) or walks_to_parent(c)
+               for c in conditions)
 
 
 def _no_recall(query: RecordQuery) -> bool:
@@ -862,11 +872,15 @@ def render(
     cite_refs = cite_refs or {}
     named = attributes.label if attributes is not None else (lambda key: key)
     total = f"at least {result.total}" if result.approximate else str(result.total)
-    lines = [NO_MATCHES_MSG] if not result.total and not result.approximate else []
     exact = number_label(NumberClass.INCLUDES_EXTRACTED_VALUES if result.includes_extracted else NumberClass.EXACT)
-    lines += [f"Total: {total} matching records you can open" + (
-        _APPROXIMATE_NOTE[result.stopped or "limit"] if result.approximate else f" ({exact})"
-    )]
+    if result.stopped_before_any:
+        lines = [STOPPED_BEFORE_ANY_MSG]
+    else:
+        lines = [NO_MATCHES_MSG] if not result.total and not result.approximate and not result.not_exact else []
+        lines += [f"Total: {total} matching records you can open" + (
+            _APPROXIMATE_NOTE[result.stopped or "limit"] if result.approximate
+            else f" ({'; '.join(result.not_exact)})" if result.not_exact else f" ({exact})"
+        )]
     unsearchable = result.no_searchable_text
     if unsearchable and query.text is None:
         lines.append(NOT_SEARCHABLE_YET.format(n=unsearchable, m=total, why=_not_searchable_why(result)))
@@ -888,7 +902,7 @@ def render(
     if any(isinstance(c, MentionCondition) for c in query.where):
         lines.append(MENTIONS_NOTE)
     # A stopped scan saw only part of the matches: every figure from it is partial, not just the total.
-    kind = "approximate" if result.approximate else "exact"
+    kind = "approximate" if result.approximate else "not exact" if result.not_exact else "exact"
     lines += result.notes
     added = registry().aggregates.get(query.aggregate.op)
     if query.aggregate.op != "count":
@@ -899,17 +913,18 @@ def render(
             lines.append(f"Not in the {op}: {result.value_missing} matching records do not carry {name}.")
     if added is not None and result.extension_value is not None and result.total:
         lines += added.render(result.extension_value, kind, grouped=False)
-    if result.groups or result.unassigned:
+    if result.groups or result.unassigned or result.other:
         by = query.group_by
         label = (named(by.field) if by.field else None) or by.month or (
             "organization" if by.organization else (by.person_role or "person"))
         several = f", {LIST_GROUP_NOTE}" if by.field in LIST_FIELDS else ""
-        lines.append(f"Groups by {label} (top {len(result.groups)}, {kind} counts{several}):")
+        top = TOP_GROUPS_CAPPED if result.groups_capped else f"top {len(result.groups)}"
+        lines.append(f"Groups by {label} ({top}, {kind} counts{several}):")
         lines += [f"- {g.label}: {'at least ' if result.approximate else ''}{g.count}"
                   + (f", {query.aggregate.op} {_number(g.value)}" if g.value is not None else "") + f" ({kind})"
                   + "".join(f", {line}" for line in (added.render(g.extension_value, kind, grouped=True)
                                                      if added is not None and g.extension_value is not None else []))
-                  for g in [*result.groups, *result.unassigned]]
+                  for g in [*result.groups, *result.unassigned, *([result.other] if result.other else [])]]
     bound = attributes.definitions if attributes is not None else {}
     # Unknown: the value is not written yet (neither a match nor a miss). Lacking: the record holds none (a miss).
     not_known = {name: n for name, n in result.unknown.items()
@@ -954,6 +969,8 @@ def render(
             f"Not counted: {result.unknown[CLASSIFICATION_FAILED]} records whose classification failed, so "
             "whether they match a topic, category or organisation condition is unknown; a reindex retries them."
         )
+    if query.asks_for_hierarchy:
+        lines.append(HIERARCHY_GUIDE)
     for name, values in result.described.items():
         lines.append(f"Values of {name} among the matches: " + (
             ", ".join(f"{g.key} ({g.count})" for g in values) or "none"))

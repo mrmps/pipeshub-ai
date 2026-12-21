@@ -37,6 +37,7 @@ from app.modules.retrieval.record_fields import (
 )
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query import attributes as attr
+from app.modules.retrieval.record_query import policy
 from app.modules.retrieval.record_query.extensions import registry
 from app.modules.retrieval.record_query.model import (
     BUILTIN_AGGREGATES,
@@ -111,7 +112,7 @@ def stored_value(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - as the p
     """The value ``row`` carries for the stored field ``spec``, read where the
     field registry says the row holds it; None when the record does not carry it.
     A KeyError for a field no row part holds (an edge or a derived field)."""
-    if spec.store is Store.RECORD:
+    if spec.store in (Store.RECORD, Store.PARENT):
         return row.get(spec.row_name)
     section = ROW_SECTIONS.get(spec.store)
     if section is None or spec.row_name is None:
@@ -455,12 +456,24 @@ def groups(query: RecordQuery, rows: list[Row]) -> list[Group]:
     and a row with two values of a list field (two labels) under each.
     People group by person (``person_identity``), not by node: the key is
     one of their ids, the label their name and email."""
+    return bounded_groups(query, rows)[0]
+
+
+def bounded_groups(
+    query: RecordQuery, rows: list[Row], *, key_cap: int = policy.MAX_GROUP_KEYS,
+) -> tuple[list[Group], bool]:
+    """``groups``, holding at most ``key_cap`` distinct keys: a key first met past the cap is not held (its rows
+    fall to the other group), and the second value says so, since the top groups are then among those held."""
     by = query.group_by
     if by is None:
-        return []
+        return [], False
     members: dict[tuple[str, str], list[Row]] = defaultdict(list)
+    capped = False
     for row in rows:
         for key in dict.fromkeys(_group_keys(query, row)):
+            if key not in members and len(members) >= key_cap:
+                capped = True
+                continue
             members[key].append(row)
     if by.by_person or by.person_role is not None:
         people = {
@@ -471,7 +484,19 @@ def groups(query: RecordQuery, rows: list[Row]) -> list[Group]:
         }
         members = {(people[key].ids[0], people[key].label): rows_in for (key, _), rows_in in members.items()}
     ranked = sorted(members.items(), key=lambda kv: (-len(kv[1]), kv[0][1]))[: query.top]
-    return [_group(query, key, label, rows_in) for (key, label), rows_in in ranked]
+    return [_group(query, key, label, rows_in) for (key, label), rows_in in ranked], capped
+
+
+def other_group(query: RecordQuery, rows: list[Row], shown: list[Group]) -> Group | None:
+    """The matched rows in no shown group that carry a value: with the shown groups and the rows that carry none,
+    a single-valued breakdown then adds up to the total. A row of a multi-valued field with any value shown is not
+    here."""
+    keys = {g.key for g in shown}
+    rest = [r for r in rows if (found := [k for k, _ in _group_keys(query, r)]) and not keys & set(found)]
+    return _group(query, OTHER, policy.OTHER_GROUP, rest) if rest else None
+
+
+OTHER = "other"
 
 
 # Rows grouped by organisation that fall in no organisation, by why. Never
@@ -507,7 +532,9 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
         if not lacking:
             return []
         name = by.field or by.month or by.person_role or "person"
-        return [_group(query, NO_VALUE, f"(no {name})", lacking)]
+        label = (policy.NO_READABLE_PARENT if by.field and not is_attribute_key(by.field)
+                 and field_spec(by.field).store is Store.PARENT else f"(no {name})")
+        return [_group(query, NO_VALUE, label, lacking)]
     members: dict[str, list[Row]] = defaultdict(list)
     for row in rows:
         if row.get("organizations"):
@@ -556,6 +583,6 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
     return out + ([_group(query, "unknown", f"unknown ({name} not stored)", unknown)] if unknown else [])
 
 
-__all__ = ["EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
+__all__ = ["OTHER", "bounded_groups", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
            "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NO_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_value", "evaluate", "evaluate_all",
            "field_value", "groups", "stored_value", "tally"]
