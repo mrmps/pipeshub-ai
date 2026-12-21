@@ -856,6 +856,15 @@ _APPROXIMATE_NOTE = {
                    "narrower condition such as a date window, a container or a person)"),
 }
 
+PAGE_STOPPED_MSG = (
+    "This page stopped at its time or size limit before it reached every match after it, so the list is not "
+    'finished: call again with the same arguments and cursor="{cursor}" to continue.'
+)
+PAGE_STOPPED_NO_CURSOR_MSG = (
+    "This page stopped at its time or size limit before it reached every match, so the list is not finished and "
+    "has no place to continue from; add a narrower condition such as a date window, a container or a person."
+)
+
 PARTIAL_ORDER_NOTE = (
     " (ordered among the records the scan read, so not necessarily the newest overall; a date window or another "
     "narrower condition gives the exact order)"
@@ -986,7 +995,10 @@ def render(
         order = "" if query.sort == NEWEST else f", {query.sort}"
         # A stopped scan read only part of the matches, in no time order: its rows are ordered among those it read.
         partial = PARTIAL_ORDER_NOTE if result.approximate else ""
-        lines.append(f"Records {start + 1}-{start + len(result.rows)} of {total}{order}{partial}:")
+        # A continuation that stopped before deciding the rows ahead of its cursor does not know where it starts.
+        span = (f"Next {len(result.rows)} records after the cursor" if query.cursor and result.approximate
+                else f"Records {start + 1}-{start + len(result.rows)} of {total}")
+        lines.append(f"{span}{order}{partial}:")
         cited = [cite_refs[r["record_id"]] for r in result.rows if r.get("record_id") in cite_refs]
         if cited:
             lines.append(CITE_NOTE.format(ref=cited[0]))
@@ -999,7 +1011,10 @@ def render(
             if shortener is not None and shown.get("record_id"):
                 shown["record_id"] = shortener.shorten_record_ids_in_text(shown["record_id"])
             lines.append("- " + json.dumps(shown, ensure_ascii=False, separators=(",", ":")))
-    if result.next_cursor:
+    if result.page_stopped:
+        lines.append(PAGE_STOPPED_MSG.format(cursor=result.next_cursor) if result.next_cursor
+                     else PAGE_STOPPED_NO_CURSOR_MSG)
+    elif result.next_cursor:
         lines.append(f'More records: call again with the same arguments and cursor="{result.next_cursor}".')
     if recall is not None:
         lines += _recall_lines(recall, possible or [], cite_refs, shortener, judged)

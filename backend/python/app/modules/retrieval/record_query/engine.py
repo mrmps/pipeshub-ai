@@ -96,7 +96,7 @@ from app.modules.retrieval.record_query.model import (
     walk_conditions,
     walks_to_parent,
 )
-from app.modules.retrieval.record_query.paging import page
+from app.modules.retrieval.record_query.paging import candidate_key, decode_cursor, page
 from app.modules.retrieval.record_query.pushdown import Pushdown, PushedWalk, pushdown
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
 from app.modules.retrieval.record_query.role_carriers import known_role_carriers
@@ -116,7 +116,9 @@ if TYPE_CHECKING:
     from app.modules.retrieval.entity_permissions import EntityAccessContext
     from app.modules.retrieval.record_query.evaluate import Row
     from app.modules.retrieval.record_query.extensions import Walk
+    from app.modules.retrieval.record_query.paging import SortKey
     from app.services.graph_db.common.record_query_rows import (
+        CandidateKey,
         RecordCandidates,
         WalkEdge,
     )
@@ -240,6 +242,15 @@ async def run_record_query(
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
     decided: dict[str, Row | None] = {}
+    after = decode_cursor(query.sort, query.cursor) if query.cursor else None
+
+    def priority(k: CandidateKey) -> tuple[bool, SortKey]:
+        # A time-sorted page is decided in its own order, the rows after its cursor first: a deadline then stops it
+        # at one place, before which every candidate is decided, and a continuation goes further than the last.
+        place = candidate_key(query.sort, k.sort_ts, k.id)
+        return after is not None and place <= after, place
+
+    timed = candidate_key(query.sort, 0, "") is not None
     admitted_count, candidate_cap, scans = 0, scan_cap, 0
     ceiling = candidate_ceiling if candidate_ceiling is not None else scan_cap * CANDIDATE_CEILING_FACTOR
     stopped_early = False
@@ -265,6 +276,8 @@ async def run_record_query(
             k for k in found.keys
             if k.id not in decided or (decided[k.id] is None and walk is not None and k.id in walk.members)
         ]
+        if timed:
+            todo.sort(key=priority)
         for start in range(0, len(todo), window):
             if start and clock.monotonic() >= deadline:
                 stopped_early = True
@@ -307,18 +320,19 @@ async def run_record_query(
             stopped_early = True
             break
         candidate_cap = candidate_cap * RESCAN_GROWTH if until_deadline else min(candidate_cap * RESCAN_GROWTH, ceiling)
-    # Rows keep the scan's order and the time it ordered them by.
-    admitted_rows: list[Row] = []
+    # Rows keep the scan's order and the time it ordered them by; the cap keeps them in the order they were decided.
+    kept: set[str] = set()
     over = False
-    for k in found.keys:
-        row = decided.get(k.id)
-        if row is None:
+    for k in sorted(found.keys, key=priority) if timed else found.keys:
+        if decided.get(k.id) is None:
             continue
-        if len(admitted_rows) >= scan_cap:
+        if len(kept) >= scan_cap:
             over = True
             break
-        admitted_rows.append({**row, "sortTs": k.sort_ts})
+        kept.add(k.id)
+    admitted_rows = [{**decided[k.id], "sortTs": k.sort_ts} for k in found.keys if k.id in kept]
     undecided = any(k.id not in decided for k in found.keys)
+    stop, resume = _page_bounds(query, found.keys, decided, kept, after) if timed else (None, None)
     stopped = None
     # The admissions of every scan: one admitted by an earlier scan that has since left the candidates still
     # stopped this scan at the cap, before every candidate was decided.
@@ -330,7 +344,13 @@ async def run_record_query(
     # that found nothing: "approximate" would say such records exist.
     seen_any = bool(admitted_rows) or (walk is not None and bool(walk.members))
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
-                     binding=attributes, group_key_cap=group_key_cap)
+                     binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume)
+    if query.limit and not result.next_cursor and not result.page_stopped and (
+        found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
+    ):
+        # Candidates were left unread, or read in no order the page follows: no place to resume from is safe, so the
+        # page says it stopped instead of reading as the end of the list.
+        result.page_stopped = True
     result.stopped = stopped if result.approximate else None
     result.checked_all = not (stopped_early or found.capped or undecided or (walk is not None and walk.approximate))
     result.stopped_before_any = not result.checked_all and not seen_any
@@ -351,6 +371,25 @@ async def run_record_query(
         result.stopped, result.unknown.get(NOT_CLASSIFIED, 0), (clock.monotonic() - started) * 1000,
     )
     return result
+
+
+def _page_bounds(
+    query: RecordQuery, keys: list[CandidateKey], decided: Mapping[str, Row | None], kept: set[str],
+    after: SortKey | None,
+) -> tuple[SortKey | None, SortKey | None]:
+    """For a time sort: the place of the first candidate after the cursor that was not decided (or was left out at
+    the cap), and the place of the last admitted record before it. That record may match nothing; it is still one
+    the user can open, so a cursor naming it tells of no record the access check refused."""
+    def place(k: CandidateKey) -> SortKey:
+        return candidate_key(query.sort, k.sort_ts, k.id)
+
+    later = [k for k in keys if after is None or place(k) > after]
+    open_ = [place(k) for k in later if k.id not in decided or (decided[k.id] is not None and k.id not in kept)]
+    stop = min(open_, default=None)
+    if stop is None:
+        return None, None
+    resume = max((place(k) for k in later if k.id in kept and place(k) < stop), default=None)
+    return stop, resume
 
 
 def _without_people(row: Row) -> Row:
@@ -898,13 +937,15 @@ def _person_entities_as_people(conditions: list[Condition]) -> list[Condition]:
 def _result(
     query: RecordQuery, admitted: list[Row], *, approximate: bool, app_names: Mapping[str, str] | None = None,
     binding: attr.AttributeBinding | None = None, group_key_cap: int = policy.MAX_GROUP_KEYS,
+    stop: SortKey | None = None, resume: SortKey | None = None,
 ) -> RecordQueryResult:
     found = tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
     matched = found.matched
     value, missing = aggregate_value(query, matched) if query.aggregate.op != "count" else (float(len(matched)), 0)
     added = registry().aggregates.get(query.aggregate.op)
-    shown, start, next_cursor = page(
-        matched, sort=query.sort, cursor=query.cursor, limit=query.limit, value_of=field_value,
+    shown, start, next_cursor, page_stopped = page(
+        matched, sort=query.sort, cursor=query.cursor, limit=query.limit, value_of=field_value, stop=stop,
+        resume=resume,
     )
     # Classification reads a record's text: one that will never have any is not handed to it.
     waiting = {r["_key"]: r for r in [*shown, *found.not_classified]
@@ -929,7 +970,7 @@ def _result(
         unknown=dict(found.unknown), lacking=dict(found.lacking),
         included_without_value=dict(found.included), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
         no_state_category_unjudged=sum(found.no_state_category.values()),
-        rows=[row_view(r, app_names) for r in shown], offset=start, next_cursor=next_cursor,
+        rows=[row_view(r, app_names) for r in shown], offset=start, next_cursor=next_cursor, page_stopped=page_stopped,
         not_classified=[_first_use_doc(r) for r in list(waiting.values())[:MAX_TO_CLASSIFY]],
         matched_rows=list(matched) if query.text is not None else [],
         matched_ids=frozenset(str(r["_key"]) for r in matched),
