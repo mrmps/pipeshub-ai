@@ -60,13 +60,28 @@ marker, and a marker that does not land raises. The writers are on by default (`
 The release that turns the writers on runs, during a rolling upgrade, beside processes of the previous release. Those processes
 track no structural change, and nothing tells the new ones when the last of them has stopped. So the sweep's first pass can
 finish while an old process still moves records without marking the connector stale. While the filter mode is `legacy` (the
-default), nothing reads the stamps and this costs nothing. Before you turn on scoped reads:
+default), nothing reads the stamps and this costs nothing.
+
+The switch to scoped reads is where trust starts:
+
+- **A connector.** The mode route (`PATCH /api/v1/connectors/{id}/permissions/filter`) writes three fields in one write:
+  `scopes`, a new unsafe mark and the switch's marker (`currency.CUTOVER_KEY`). The connector's stamps are read only from a pass
+  that started after the switch, which the sweep runs in the background. Every switch into `scopes` costs one such pass.
+- **A `scopes` without the marker.** This covers one written by an older release's route, one stored before this release, and a
+  hand edit. Such a connector is read legacy, and its status names `switch_again`. Nothing but the route writes the marker: a
+  sweep or a start-up repair would run inside the rollout.
+- **The deployment default.** When `ACL_FILTER_MODE=scopes` is first set, and again after each time it was off, the scope
+  generation moves once (`generation._serving`). Each such move re-passes every connector.
+
+Before you turn on scoped reads:
 
 - Switch a connector, or the deployment, to `scopes` only after the rollout has finished and no pod of the previous release is
   running.
-- Do not set `ACL_FILTER_MODE=scopes` in the same upgrade that brings this release.
-- If you did either, wait for the rollout to finish. Then set `ACL_SCOPE_GENERATION` above the current generation and restart
-  the services. Every stamp of an older generation is stale, so each connector waits for a new pass before its stamps are read.
+- Do not set `ACL_FILTER_MODE=scopes` in the same upgrade that brings this release. A process that does both in one start emits
+  `permission.serving.switched_on_with_fields`.
+- If you did either, wait for the rollout to finish, then recover:
+  - for a connector, switch it again;
+  - for the deployment, set `ACL_SCOPE_GENERATION` above the current generation and restart the services.
 
 Scoped search still checks every hit against the graph, so until you recover, a stale stamp costs recall, never access.
 

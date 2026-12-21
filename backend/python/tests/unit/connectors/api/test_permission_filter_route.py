@@ -11,8 +11,9 @@ from fastapi import HTTPException
 
 from app.connectors.api import router as r
 from app.core import org_context
-from app.services.permissions.currency import switched_connectors
+from app.services.permissions.currency import CUTOVER_KEY, switched_connectors
 from app.services.permissions.mode import ENV_ACL_FILTER_MODE
+from app.services.permissions.structure_generation import UNSAFE_KEY
 
 
 @pytest.fixture(autouse=True)
@@ -72,14 +73,16 @@ async def test_a_rollback_is_written_even_when_nothing_can_be_served(monkeypatch
     monkeypatch.setenv("VECTOR_DB_TYPE", "qdrant")
     g = _graph({"status": "IDLE", "aclFilterMode": "scopes"})
     out = await _patch(mode, g=g)
-    g.update_node.assert_awaited_once_with("c1", "apps", {"aclFilterMode": mode})
+    g.update_node.assert_awaited_once_with("c1", "apps", {"aclFilterMode": mode, CUTOVER_KEY: None})      # the marker goes with it
     assert out == {"mode": mode, "effective": "legacy", "blockers": ["serving_off", "store_unsupported"]}
 
 
 async def test_scopes_is_written_and_reads_legacy_until_the_connector_is_served() -> None:
     g = _graph({"status": "IDLE"})
     out = await _patch("scopes", g=g)
-    g.update_node.assert_awaited_once_with("c1", "apps", {"aclFilterMode": "scopes"})
+    (key, collection, fields), _ = g.update_node.await_args
+    assert g.update_node.await_count == 1 and (key, collection) == ("c1", "apps")
+    assert fields["aclFilterMode"] == "scopes" and fields[CUTOVER_KEY] == fields[UNSAFE_KEY] and fields[CUTOVER_KEY] > 0      # one write, all three
     assert out == {"mode": "scopes", "effective": "legacy", "blockers": []}
 
 
@@ -147,6 +150,7 @@ async def test_a_delete_racing_an_opt_in_leaves_nothing_switched_once_the_docume
     assert e.value.status_code == 404
     assert await switched_connectors(g, "o1") == set()
     apps2 = Apps("scopes")                                   # the other order: switched first, then deleted
+    apps2.docs["c1"][CUTOVER_KEY] = 7
     g2 = apps2.graph()
     assert await switched_connectors(g2, "o1") == {"c1"}
     del apps2.docs["c1"]

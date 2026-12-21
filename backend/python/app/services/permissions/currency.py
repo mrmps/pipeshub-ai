@@ -31,6 +31,7 @@ from app.services.permissions.scope_fields import (
 from app.services.permissions.structure_generation import (
     PENDING_KEY,
     UNSAFE_KEY,
+    new_unsafe_mark,
     same_mark,
     structure_generation_of,
     unclosed_writes,
@@ -48,6 +49,15 @@ if TYPE_CHECKING:
 #: The connector's own choice, set by an admin: `inherit` (the deployment's ``ACL_FILTER_MODE``), `legacy` or `scopes`.
 MODE_KEY = "aclFilterMode"
 MODES = ("inherit", "legacy", "scopes")
+#: Written only by the mode route, in the one write that switches the connector to `scopes`, beside a new unsafe mark; a switch to any other mode
+#: clears it. A connector's own `scopes` counts only with it, so its stamps are read only from a pass that started after the switch. Without it
+#: (a switch an older release wrote during a rolling upgrade, a `scopes` stored before it, a hand edit) the connector is read with the legacy filter
+#: until an admin switches it again. A process that tracks nothing can run beside the pass that follows an upgrade, and nothing proves it has stopped;
+#: the switch, made once the rollout is over, is the event the trust starts from. Nothing else writes it: a sweep or a start-up repair would run
+#: inside that same window.
+CUTOVER_KEY = "aclFilterScopesMark"
+#: What `filter_state` names when a connector holds `scopes` without the marker.
+SWITCH_AGAIN = "switch_again"
 
 
 def chosen_mode(app: Mapping[str, object] | None) -> str:
@@ -59,17 +69,38 @@ def chosen_mode(app: Mapping[str, object] | None) -> str:
     return raw if raw in MODES else "legacy"
 
 
+def switched_in(app: Mapping[str, object] | None) -> bool:
+    """Whether the connector's own `scopes` was written by the mode route, with its marker."""
+    if chosen_mode(app) != "scopes":
+        return False
+    marker = _int((app or {}).get(CUTOVER_KEY))
+    return marker is not None and marker > 0
+
+
+def switch_fields(mode: str) -> dict[str, object]:
+    """The fields the mode route writes, all in one write: into `scopes`, a new unsafe mark (the connector is not current until a pass reads it) and
+    the marker; into anything else, the marker cleared, so a later `scopes` written without it is not trusted. Every switch into `scopes` pays one pass."""
+    if mode == "scopes":
+        mark = new_unsafe_mark()
+        return {MODE_KEY: mode, UNSAFE_KEY: mark, CUTOVER_KEY: mark}
+    return {MODE_KEY: mode, CUTOVER_KEY: None}
+
+
 def effective_mode(app: Mapping[str, object] | None, default: AclFilterMode) -> AclFilterMode:
     chosen = chosen_mode(app)
-    return default if chosen == "inherit" else AclFilterMode(chosen)
+    if chosen == "inherit":
+        return default
+    if chosen == "scopes" and not switched_in(app):
+        return AclFilterMode.LEGACY
+    return AclFilterMode(chosen)
 
 
 async def switched_connectors(graph: IGraphDBProvider, org_id: str) -> frozenset[str]:
-    """The connectors of ``org_id`` whose own mode is `scopes`, from their app documents: the organisation's apps as its org-to-app edges list them
+    """The connectors of ``org_id`` whose own mode is `scopes` with its marker (`switched_in`), from their app documents: the organisation's apps as its org-to-app edges list them
     (`get_org_apps`, the same read on every store), so no document's own org field is trusted and instances that predate it are found. A value other
     than exactly `scopes` (a hand edit) is not, which leaves that connector on the classic check."""
     docs = await graph.get_org_apps(org_id, active_only=False, raise_on_error=True)
-    return frozenset(str(d.get("_key") or d.get("id")) for d in docs or [] if isinstance(d, dict) and chosen_mode(d) == "scopes")
+    return frozenset(str(d.get("_key") or d.get("id")) for d in docs or [] if isinstance(d, dict) and switched_in(d))
 
 
 def app_is_current(app: Mapping[str, object] | None) -> bool:
