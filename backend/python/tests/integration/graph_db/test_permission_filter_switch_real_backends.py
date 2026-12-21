@@ -18,9 +18,10 @@ import pytest
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.api import router as r
 from app.core import org_context
+from app.services.permissions.access_status import filter_state
 from app.services.permissions.currency import (
-    CUTOVER_KEY,
     MODE_KEY,
+    SWITCHED_SCOPES,
     StampCurrency,
     app_is_current,
     effective_mode,
@@ -111,7 +112,7 @@ async def test_a_switch_to_scopes_is_one_write_and_trusts_only_a_pass_that_start
         assert await _switch(graph, org_id, connector_id, "scopes") == 1
         app = await _app(graph, connector_id)
         mark = app[UNSAFE_KEY]
-        assert app[MODE_KEY] == "scopes" and app[CUTOVER_KEY] == mark and mark
+        assert app[MODE_KEY] == SWITCHED_SCOPES and mark
         assert effective_mode(app, AclFilterMode.SHADOW) is AclFilterMode.SCOPES
         assert not app_is_current(app)                                         # the pass from before the switch
         assert await currency.read([connector_id], default=AclFilterMode.SHADOW) == (frozenset(), frozenset())
@@ -124,7 +125,7 @@ async def test_a_switch_to_scopes_is_one_write_and_trusts_only_a_pass_that_start
 
         assert await _switch(graph, org_id, connector_id, "legacy") == 1
         app = await _app(graph, connector_id)
-        assert app[MODE_KEY] == "legacy" and app.get(CUTOVER_KEY) is None
+        assert app[MODE_KEY] == "legacy"
         assert await graph.update_node(connector_id, APPS, {MODE_KEY: "scopes"})  # an older release's route writes the mode alone
         app = await _app(graph, connector_id)
         assert app_is_current(app) and effective_mode(app, AclFilterMode.SHADOW) is AclFilterMode.LEGACY
@@ -132,6 +133,28 @@ async def test_a_switch_to_scopes_is_one_write_and_trusts_only_a_pass_that_start
 
         assert await _switch(graph, org_id, connector_id, "scopes") == 1           # switched again: a new mark, one more pass
         app = await _app(graph, connector_id)
-        assert app[CUTOVER_KEY] == app[UNSAFE_KEY] != mark and not app_is_current(app)
+        assert app[MODE_KEY] == SWITCHED_SCOPES and app[UNSAFE_KEY] != mark and not app_is_current(app)
+    finally:
+        await graph.delete_nodes([connector_id], APPS)
+
+
+@pytest.mark.parametrize("away", ["legacy", "inherit"])
+async def test_a_scopes_an_older_route_wrote_after_leaving_a_switch_is_not_trusted(graph: object, away: str) -> None:
+    """An older release's route writes the mode alone. Leaving a switched `scopes` and coming back to it that way must not leave the earlier
+    switch vouching for the return."""
+    org_id = uuid.uuid4().hex[:24]
+    connector_id = await _connector(graph, org_id)
+    try:
+        assert await _switch(graph, org_id, connector_id, "scopes") == 1
+        mark = (await _app(graph, connector_id))[UNSAFE_KEY]
+        assert await graph.update_node(connector_id, APPS, {K["unsafe"]: mark})   # a pass that started after the switch
+        currency = StampCurrency(graph)
+        assert (await currency.read([connector_id], default=AclFilterMode.SHADOW))[0] == {connector_id}
+        assert await graph.update_node(connector_id, APPS, {MODE_KEY: away})
+        assert await graph.update_node(connector_id, APPS, {MODE_KEY: "scopes"})
+        app = await _app(graph, connector_id)
+        assert app_is_current(app) and effective_mode(app, AclFilterMode.SHADOW) is AclFilterMode.LEGACY
+        assert filter_state(app, AclFilterMode.SHADOW, store_serves=True)["blockers"] == ["switch_again"]
+        assert await currency.read([connector_id], default=AclFilterMode.SHADOW) == (frozenset(), frozenset())
     finally:
         await graph.delete_nodes([connector_id], APPS)

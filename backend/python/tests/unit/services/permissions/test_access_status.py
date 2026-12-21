@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 import pytest
 
 from app.services.permissions import access_status as a
+from app.services.permissions.currency import SWITCHED_SCOPES
 from app.services.permissions.scope_fields import (
     SCOPE_FIELDS_VERSION,
     set_resolved_generation,
@@ -186,7 +187,7 @@ def test_the_filter_says_what_the_next_search_of_the_connector_uses(monkeypatch:
     monkeypatch.setattr(st, "app_is_served", lambda app: served)
     app = {"status": "IDLE", **({"aclFilterMode": mode} if mode is not None else {})}
     if mode == "scopes":
-        app["aclFilterScopesMark"] = 7      # as the mode route writes it
+        app["aclFilterMode"] = SWITCHED_SCOPES      # as the mode route writes it
     elif mode == "scopes-unmarked":
         app["aclFilterMode"] = "scopes"
     assert st.status(app, default=AclFilterMode(default), store_serves=store)["filter"] == want

@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.permissions.currency import (
-    CUTOVER_KEY,
     MODE_KEY,
+    SWITCHED_SCOPES,
     StampCurrency,
     app_is_exact,
     app_is_served,
@@ -81,7 +81,7 @@ def _with_mode(doc: dict, mode: object) -> dict:
     """As the mode route writes it: a switch to `scopes` carries its marker."""
     if mode is None:
         return doc
-    return {**doc, MODE_KEY: mode, **({CUTOVER_KEY: 7} if mode == "scopes" else {})}
+    return {**doc, MODE_KEY: SWITCHED_SCOPES if mode == "scopes" else mode}
 
 
 @pytest.mark.parametrize(("default", "c1", "c2", "served"), [
@@ -167,8 +167,8 @@ async def test_the_switched_connectors_are_those_of_the_viewer_s_organisation_wh
 
     g = MagicMock()
     g.get_org_apps = AsyncMock(return_value=[      # the organisation's apps by its org-to-app edges, inactive ones too
-        {"_key": "c1", MODE_KEY: "scopes", CUTOVER_KEY: 7}, {"id": "c2", MODE_KEY: "scopes", CUTOVER_KEY: 8, "isActive": False},
-        {"_key": "c3", MODE_KEY: "legacy"}, {"_key": "c4", MODE_KEY: "Scopes", CUTOVER_KEY: 9}, {"_key": "c5"},
+        {"_key": "c1", MODE_KEY: SWITCHED_SCOPES}, {"id": "c2", MODE_KEY: SWITCHED_SCOPES, "isActive": False},
+        {"_key": "c3", MODE_KEY: "legacy"}, {"_key": "c4", MODE_KEY: "Scopes:marked"}, {"_key": "c5"},
         {"_key": "c6", MODE_KEY: "scopes"}])      # c6: `scopes` the switch did not write
     assert await switched_connectors(g, ORG) == {"c1", "c2"}
     assert g.get_org_apps.await_args.args == (ORG,) and g.get_org_apps.await_args.kwargs == {"active_only": False, "raise_on_error": True}

@@ -75,7 +75,7 @@ def filter_state(app: Mapping[str, Any], default: AclFilterMode, *, store_serves
     blockers. Read from the same app document the serving plan reads."""
     found = blockers(default, store_serves=store_serves)
     if chosen_mode(app) == "scopes" and not switched_in(app):
-        found = [*found, SWITCH_AGAIN]      # stored without the switch's marker: read legacy until an admin switches it again
+        found = [*found, SWITCH_AGAIN]      # a plain `scopes`, not one the mode route switched: read legacy until an admin switches it again
     scoped = not found and effective_mode(app, default) is AclFilterMode.SCOPES and app_is_served(app)
     return {"mode": chosen_mode(app), "effective": "scopes" if scoped else "legacy", "blockers": found}
 

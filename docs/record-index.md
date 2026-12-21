@@ -68,12 +68,16 @@ default), nothing reads the stamps and this costs nothing.
 
 The switch to scoped reads is where trust starts:
 
-- **A connector.** The mode route (`PATCH /api/v1/connectors/{id}/permissions/filter`) writes three fields in one write:
-  `scopes`, a new unsafe mark and the switch's marker (`currency.CUTOVER_KEY`). The connector's stamps are read only from a pass
-  that started after the switch, which the sweep runs in the background. Every switch into `scopes` costs one such pass.
-- **A `scopes` without the marker.** This covers one written by an older release's route, one stored before this release, and a
-  hand edit. Such a connector is read legacy, and its status names `switch_again`. Nothing but the route writes the marker: a
-  sweep or a start-up repair would run inside the rollout.
+- **A connector.** The mode route (`PATCH /api/v1/connectors/{id}/permissions/filter`) stores the mode as `scopes:marked`
+  (`currency.SWITCHED_SCOPES`) and a new unsafe mark in one write. The connector's stamps are read only from a pass that started
+  after the switch, which the sweep runs in the background. Every switch into `scopes` costs one such pass. The API still answers
+  `scopes`; the stored value never leaves `currency.py`.
+- **A plain `scopes`.** This covers one written by an older release's route, one stored before this release, and a hand edit.
+  Such a connector is read legacy, and its status names `switch_again`. The proof of the switch is the mode value itself, not a
+  field beside it: an older release's route writes only the mode, so its writes replace the proof, and a legacy-then-scopes pair
+  of them cannot leave an earlier switch trusted. A `legacy` or `inherit` from any release is honoured. An older pod reads a
+  switched connector as legacy (fail closed). Nothing but the route writes the switched value: a sweep or a start-up repair would
+  run inside the rollout.
 - **The deployment default.** When `ACL_FILTER_MODE=scopes` is first set, and again after each time it was off, the scope
   generation moves once (`generation._serving`). Each such move re-passes every connector.
 

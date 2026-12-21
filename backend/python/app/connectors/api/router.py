@@ -12062,8 +12062,8 @@ async def set_permission_filter(
         default, store_serves = AclFilterMode.from_env(), access_status.store_serves_scope_filter()
         if body.mode == "scopes" and (found := access_status.blockers(default, store_serves=store_serves)):
             raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail={"error": "not_switchable", "blockers": found})
-        # The app document is the one record of the mode: the serving plan reads it (`currency.switched_connectors`). The mode, the unsafe mark
-        # and the marker go in one write, so no reader sees `scopes` trusted from a pass that started before the switch.
+        # The app document is the one record of the mode: the serving plan reads it (`currency.switched_connectors`). The switched mode and the
+        # unsafe mark go in one write, so no reader sees `scopes` trusted from a pass that started before the switch.
         fields = switch_fields(body.mode)
         if not await graph_provider.update_node(connector_id, CollectionNames.APPS.value, fields):
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))

@@ -49,41 +49,39 @@ if TYPE_CHECKING:
 #: The connector's own choice, set by an admin: `inherit` (the deployment's ``ACL_FILTER_MODE``), `legacy` or `scopes`.
 MODE_KEY = "aclFilterMode"
 MODES = ("inherit", "legacy", "scopes")
-#: Written only by the mode route, in the one write that switches the connector to `scopes`, beside a new unsafe mark; a switch to any other mode
-#: clears it. A connector's own `scopes` counts only with it, so its stamps are read only from a pass that started after the switch. Without it
-#: (a switch an older release wrote during a rolling upgrade, a `scopes` stored before it, a hand edit) the connector is read with the legacy filter
-#: until an admin switches it again. A process that tracks nothing can run beside the pass that follows an upgrade, and nothing proves it has stopped;
-#: the switch, made once the rollout is over, is the event the trust starts from. Nothing else writes it: a sweep or a start-up repair would run
-#: inside that same window.
-CUTOVER_KEY = "aclFilterScopesMark"
-#: What `filter_state` names when a connector holds `scopes` without the marker.
+#: What the mode route stores for `scopes`, in the one write that also sets a new unsafe mark, so its stamps are read only from a pass that started
+#: after the switch. The proof lives in the mode field itself: every release's route overwrites that field, so a `scopes` written by a release
+#: that does not know this value (during a rolling upgrade or after a rollback), a `scopes` stored before it, or a hand edit is a plain `scopes`
+#: and is read with the legacy filter until an admin switches again. A proof in a field of its own would survive an older release's
+#: legacy-then-scopes writes, which touch only this one. Never leaves this module: the API answers `scopes`.
+SWITCHED_SCOPES = "scopes:marked"
+#: What `filter_state` names when a connector holds a plain `scopes`, not one the mode route switched.
 SWITCH_AGAIN = "switch_again"
 
 
 def chosen_mode(app: Mapping[str, object] | None) -> str:
-    """Missing is `inherit`; a value that is not exactly a mode (a hand edit, "Scopes") is `legacy`, so nothing unreadable ever turns the filter on,
-    and every reader (the status, the plan, the switched-connector read, which matches the stored text) agrees on it."""
+    """Missing is `inherit`; a switched `scopes` (`SWITCHED_SCOPES`) and a plain one are both `scopes`; a value that is not exactly a mode (a hand
+    edit, "Scopes") is `legacy`, so nothing unreadable ever turns the filter on, and every reader (the status, the plan, the switched-connector
+    read) agrees on it."""
     raw = (app or {}).get(MODE_KEY)
     if raw is None or raw == "":
         return "inherit"
+    if raw == SWITCHED_SCOPES:
+        return "scopes"
     return raw if raw in MODES else "legacy"
 
 
 def switched_in(app: Mapping[str, object] | None) -> bool:
-    """Whether the connector's own `scopes` was written by the mode route, with its marker."""
-    if chosen_mode(app) != "scopes":
-        return False
-    marker = _int((app or {}).get(CUTOVER_KEY))
-    return marker is not None and marker > 0
+    """Whether the connector's `scopes` was written by this release's mode route (`SWITCHED_SCOPES`)."""
+    return (app or {}).get(MODE_KEY) == SWITCHED_SCOPES
 
 
 def switch_fields(mode: str) -> dict[str, object]:
-    """The fields the mode route writes, all in one write: into `scopes`, a new unsafe mark (the connector is not current until a pass reads it) and
-    the marker; into anything else, the marker cleared, so a later `scopes` written without it is not trusted. Every switch into `scopes` pays one pass."""
+    """The fields the mode route writes, in one write: into `scopes`, `SWITCHED_SCOPES` and a new unsafe mark (the connector is not current until a
+    pass reads it), so every switch into `scopes` pays one pass; into anything else, the mode alone."""
     if mode == "scopes":
-        mark = new_unsafe_mark()
-        return {MODE_KEY: mode, UNSAFE_KEY: mark, CUTOVER_KEY: mark}
-    return {MODE_KEY: mode, CUTOVER_KEY: None}
+        return {MODE_KEY: SWITCHED_SCOPES, UNSAFE_KEY: new_unsafe_mark()}
+    return {MODE_KEY: mode}
 
 
 def effective_mode(app: Mapping[str, object] | None, default: AclFilterMode) -> AclFilterMode:
@@ -96,9 +94,8 @@ def effective_mode(app: Mapping[str, object] | None, default: AclFilterMode) -> 
 
 
 async def switched_connectors(graph: IGraphDBProvider, org_id: str) -> frozenset[str]:
-    """The connectors of ``org_id`` whose own mode is `scopes` with its marker (`switched_in`), from their app documents: the organisation's apps as its org-to-app edges list them
-    (`get_org_apps`, the same read on every store), so no document's own org field is trusted and instances that predate it are found. A value other
-    than exactly `scopes` (a hand edit) is not, which leaves that connector on the classic check."""
+    """The connectors of ``org_id`` whose own mode is a switched `scopes` (`switched_in`), from their app documents: the organisation's apps as its org-to-app edges list them
+    (`get_org_apps`, the same read on every store), so no document's own org field is trusted and instances that predate it are found. A plain `scopes` or a hand edit is not, which leaves that connector on the classic check."""
     docs = await graph.get_org_apps(org_id, active_only=False, raise_on_error=True)
     return frozenset(str(d.get("_key") or d.get("id")) for d in docs or [] if isinstance(d, dict) and switched_in(d))
 

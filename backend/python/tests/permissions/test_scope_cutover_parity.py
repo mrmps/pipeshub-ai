@@ -22,7 +22,7 @@ import pytest
 
 from app.connectors.api import router as r
 from app.core import org_context as oc
-from app.services.permissions.currency import CUTOVER_KEY, MODE_KEY
+from app.services.permissions.currency import MODE_KEY, SWITCHED_SCOPES
 from app.services.permissions.mode import ENV_ACL_FILTER_MODE, AclFilterMode
 from app.services.vector_db.scope_sweep import ScopeSweep
 
@@ -100,11 +100,11 @@ async def test_stamps_a_pass_left_beside_an_untracked_writer_are_read_only_after
     assert served == frozenset(env.apps), (served, rows)
     assert seen.clean(), seen.summary()
     assert not await env.problems()
-    assert all(env.graph.app_docs[a].get(CUTOVER_KEY) for a in env.apps)
+    assert all(env.graph.app_docs[a].get(MODE_KEY) == SWITCHED_SCOPES for a in env.apps)
     env.close()
 
 
-async def test_the_sweep_and_its_full_pass_never_write_the_marker_of_a_scopes_stored_without_it() -> None:
+async def test_the_sweep_and_its_full_pass_never_turn_a_plain_scopes_into_a_switched_one() -> None:
     env = await make("golden/confluence_hr")
     for app in env.apps:
         env.graph.app_docs[app][MODE_KEY] = "scopes"
@@ -116,7 +116,7 @@ async def test_the_sweep_and_its_full_pass_never_write_the_marker_of_a_scopes_st
     env.graph.get_org_apps = org_apps
     rows = await ScopeSweep(env.graph, env.vdb, env.loaded.locator).run_once(ORG)
     assert {row.action for row in rows} == {"full_pass"}, rows
-    assert not any(env.graph.app_docs[a].get(CUTOVER_KEY) for a in env.apps)
+    assert all(env.graph.app_docs[a].get(MODE_KEY) == "scopes" for a in env.apps)
     seen = ParityLog()
     assert await index_audit(env, seen, plan=AclFilterMode.SHADOW, state="current, `scopes` without the switch") == frozenset()
     assert seen.clean(), seen.summary()
