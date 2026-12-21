@@ -340,7 +340,8 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
 - Under a conversation selection or bound, the result says that every figure
   counts only the sources the conversation is limited to (`LIMITED_SCOPE_NOTE`).
 - `applied`: the conditions as the engine read them (values as stored).
-- `next_cursor`, an opaque keyset cursor (see Paging), absent at the end.
+- `next_cursor`, an opaque keyset cursor (see Paging), absent at the end; a page that
+  stopped before the end says so (`page_stopped`).
 - The recall check's line: possible matches, or why it did not run, and
   the judge's verdicts on them (below).
 
@@ -700,6 +701,20 @@ at its cap can read other candidates on a later call.
 A cursor the tool did not print for this sort is refused before any database
 work. A cursor is only a place in the order: every row on every page has
 passed the access check, so a forged cursor exposes nothing.
+
+Every page scans again, so a later page can stop at its deadline or cap where
+the first did not. A page that stops never ends the list (`page_stopped`).
+In a time sort (`newest`, `oldest`) the candidates are decided in the page's
+own order, those after the cursor first, so the stop falls at one place
+before which every candidate is decided. The page shows only rows before it
+and keeps a cursor: at its last row, or at the last record the access check
+admitted before the stop (one that may match nothing), so the next call goes
+further. With neither, it keeps the cursor it was given. It never names a
+candidate the access check refused. A field sort orders rows only once they
+are read, so no place is safe to resume from: the page says it stopped and
+has no cursor. Either way the tool says so in fixed text
+(`PAGE_STOPPED_MSG`, `PAGE_STOPPED_NO_CURSOR_MSG`), never "More records" and
+never silence.
 
 A pushdown's `records` key (ids a mention resolved to, each entry any of
 its ids) is applied as an id filter and, when present, seeds the scan by id.

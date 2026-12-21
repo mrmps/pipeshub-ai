@@ -58,7 +58,7 @@ from app.models.entities import (
 from app.models.work_state import state_category_of
 from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
 from app.modules.retrieval.record_fields import PERSON_EDGES, ROLE_EDGES
-from app.modules.retrieval.record_query import extensions
+from app.modules.retrieval.record_query import extensions, paging
 from app.modules.retrieval.record_query.engine import NO_PERSON_ID, run_record_query
 from app.modules.retrieval.record_query.evaluate import state_category
 from app.modules.retrieval.record_query.model import RecordQuery
@@ -78,6 +78,7 @@ from app.services.graph_db.common.record_query_rows import (
     WalkEdge,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils import clock
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -970,6 +971,54 @@ async def test_pages_follow_the_cursor_without_repeats_when_a_record_changes(see
             break
     assert len(seen) == len(set(seen))
     assert seen == readable[:-1]
+
+
+class _Loaded:
+    """The provider on a loaded host: each row read costs ``step`` seconds of ``now``, so a page stops at its deadline."""
+
+    def __init__(self, graph: IGraphDBProvider, now: list[float], step: float) -> None:
+        self._graph, self._now, self._step = graph, now, step
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401 - every other call goes to the provider as it is
+        return getattr(self._graph, name)
+
+    async def get_record_query_rows(self, *args: Any, **kw: Any) -> Any:  # noqa: ANN401
+        self._now[0] += self._step
+        return await self._graph.get_record_query_rows(*args, **kw)
+
+
+@pytest.mark.parametrize("sort", ["newest", "oldest"])
+async def test_a_continuation_stopped_by_its_deadline_keeps_a_cursor_to_every_readable_record(
+    seeded: Graph, sort: str,
+) -> None:
+    # C19: page one ran whole; a later page stopped at its deadline and ended the list with no cursor, rows short.
+    g = seeded
+    readable = {g.rid(n) for n in _reference_names(g) if SPECS[n].readable}
+    now = [0.0]
+    seen: list[str] = []
+    with clock.use_monotonic(lambda: now[0]):
+        whole = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"limit": 50, "sort": sort}),
+                                       window=1, deadline_seconds=20)
+        assert {r["record_id"] for r in whole.rows} == readable and whole.next_cursor is None
+        first = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"limit": 2, "sort": sort}),
+                                       window=1, deadline_seconds=20)
+        assert first.approximate is False
+        seen += [r["record_id"] for r in first.rows]
+        cursor = first.next_cursor
+        for _ in range(4 * len(readable)):
+            if not cursor:
+                break
+            # Three windows of one record fit in a deadline, far fewer than the candidates.
+            page = await run_record_query(_Loaded(g.graph, now, 8.0), _context(g), RecordQuery.model_validate(
+                {"limit": 2, "sort": sort, "cursor": cursor}), window=1, deadline_seconds=20)
+            seen += [r["record_id"] for r in page.rows]
+            if page.next_cursor:
+                # A cursor names a record the access check admitted, never one it refused.
+                assert paging.decode_cursor(sort, page.next_cursor)[-1] in readable
+            else:
+                assert not getattr(page, "page_stopped", False)
+            cursor = page.next_cursor
+    assert seen == [r["record_id"] for r in whole.rows]
 
 
 def _reference_names(g: Graph) -> list[str]:
