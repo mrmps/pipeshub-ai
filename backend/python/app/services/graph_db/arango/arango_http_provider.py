@@ -247,6 +247,7 @@ from app.services.graph_db.common.record_people_summary import (
 )
 from app.services.graph_db.common.record_query_fragments import (
     Dialect,
+    fragments_for,
     hierarchy_fragments_for,
 )
 from app.services.graph_db.common.record_query_rows import (
@@ -26924,6 +26925,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             AND p._key IN @people_{i}_ids AND pr.edgeType IN @people_{i}_edges
                             AND p.orgId == @org_id
                         LIMIT 1 RETURN 1) > 0""")
+        for i, edges in enumerate(pushed.get("role_missing", [])):
+            bind_vars[f"role_missing_{i}"] = list(edges)
+            where.append(fragments_for(Dialect.AQL).role_missing("rec", f"role_missing_{i}", "org_id"))
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             bind_vars[f"orgs_{i}"], bind_vars["org_edges"] = list(org_ids), list(ORGANIZATION_EDGES)
             bind_vars["undecided_extraction"] = list(CLASSIFICATION_UNDECIDED)

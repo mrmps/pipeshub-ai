@@ -95,6 +95,7 @@ from app.modules.retrieval.record_query.number_class import label as number_labe
 from app.modules.retrieval.record_query.paging import NEWEST
 from app.modules.retrieval.record_query.policy import (
     HIERARCHY_GUIDE,
+    ROLE_NOT_WRITTEN,
     STOPPED_BEFORE_ANY_MSG,
     TOP_GROUPS_CAPPED,
 )
@@ -927,8 +928,11 @@ def render(
                   for g in [*result.groups, *result.unassigned, *([result.other] if result.other else [])]]
     bound = attributes.definitions if attributes is not None else {}
     # Unknown: the value is not written yet (neither a match nor a miss). Lacking: the record holds none (a miss).
+    roles = {name: n for name, n in result.unknown.items() if name in ROLE_EDGES and name not in bound}
     not_known = {name: n for name, n in result.unknown.items()
-                 if name not in (NOT_CLASSIFIED, CLASSIFICATION_FAILED, NO_TEXT, STATE_CATEGORY) and name not in bound}
+                 if name not in (NOT_CLASSIFIED, CLASSIFICATION_FAILED, NO_TEXT, STATE_CATEGORY) and name not in bound
+                 and name not in roles}
+    lines += [ROLE_NOT_WRITTEN.format(n=n, role=name) for name, n in roles.items()]
     lacking = Counter(result.lacking)
     if result.unknown.get(STATE_CATEGORY):
         lacking[STATE_CATEGORY] += result.unknown[STATE_CATEGORY]

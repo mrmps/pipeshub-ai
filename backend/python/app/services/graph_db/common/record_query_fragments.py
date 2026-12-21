@@ -79,6 +79,11 @@ class RecordQueryFragments(Protocol):
         (``record_types.family_type_sets``), each a list of record types."""
         ...
 
+    def role_missing(self, alias: str, param: str, org_param: str) -> str:
+        """Key fragment: ``alias`` has no person-role edge of a type in ``param`` to a person of the org in
+        ``org_param``. A prune of known misses for "nobody holds the role": the evaluator decides every record kept."""
+        ...
+
 
 @runtime_checkable
 class HierarchyFragments(Protocol):
@@ -102,6 +107,7 @@ _DIRECTIONS = ("out", "in", "any")
 
 _KINDS: dict[str, FragmentKind] = {
     "live_record": FragmentKind.KEYS, "admitted_records": FragmentKind.FACTS, "same_family": FragmentKind.KEYS,
+    "role_missing": FragmentKind.KEYS,
 }
 _HIERARCHY_KINDS: dict[str, FragmentKind] = {
     **_KINDS, "walk_link_hop": FragmentKind.KEYS, "parent_ids": FragmentKind.FACTS,
@@ -140,6 +146,10 @@ class CypherFragments:
     def same_family(self, child: str, parent: str, param: str) -> str:
         return f"any(fam IN ${param} WHERE {child}.recordType IN fam AND {parent}.recordType IN fam)"
 
+    def role_missing(self, alias: str, param: str, org_param: str) -> str:
+        return (f"NOT EXISTS {{ MATCH ({alias})-[rm:ENTITYRELATIONS]-(rp:User|Person) "
+                f"WHERE rm.edgeType IN ${param} AND rp.orgId = ${org_param} }}")
+
     def walk_link_hop(self, root: str, member: str, edge: str, direction: str) -> str:
         left, right = {"out": ("-", "->"), "in": ("<-", "-"), "any": ("-", "-")}[_direction(direction)]
         return f"({root}){left}[{edge}:RECORD_LINK]{right}({member}:Record)"
@@ -168,6 +178,12 @@ class AqlFragments:
         return (f"LENGTH(FOR fam IN @{param} FILTER {child}.recordType IN fam AND {parent}.recordType IN fam "
                 "LIMIT 1 RETURN 1) > 0")
 
+    def role_missing(self, alias: str, param: str, org_param: str) -> str:
+        return (f"LENGTH(FOR rp, rm IN 1..1 ANY {alias} {CollectionNames.ENTITY_RELATIONS.value} "
+                f'FILTER (IS_SAME_COLLECTION("{CollectionNames.USERS.value}", rp) '
+                f'OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", rp)) '
+                f"AND rm.edgeType IN @{param} AND rp.orgId == @{org_param} LIMIT 1 RETURN 1) == 0")
+
     def walk_link_hop(self, root: str, member: str, edge: str, direction: str) -> str:
         keyword = {"out": "OUTBOUND", "in": "INBOUND", "any": "ANY"}[_direction(direction)]
         return f"FOR {member}, {edge} IN 1..1 {keyword} {root} {CollectionNames.RECORD_LINKS.value}"
@@ -194,6 +210,19 @@ class SqlFragments:
         ids = _ids(admitted)
         return FactScope(f"{alias}.coll = '{CollectionNames.RECORDS.value}' AND {alias}.id = ANY({param}::text[])",
                          {param: ids})
+
+    def role_missing(self, alias: str, param: str, org_param: str) -> str:
+        """``param`` is a text[] of edge types; a person edge is an entity-relations row with the record on one side
+        and a user or person node on the other."""
+        people = f"('{CollectionNames.USERS.value}', '{CollectionNames.PEOPLE.value}')"
+        return (f"NOT EXISTS (SELECT 1 FROM graph.edges rm JOIN graph.nodes rp ON rp.org_id = rm.org_id "
+                f"AND ((rm.from_coll = '{CollectionNames.RECORDS.value}' AND rm.from_id = {alias}.id "
+                f"AND rp.coll = rm.to_coll AND rp.id = rm.to_id) "
+                f"OR (rm.to_coll = '{CollectionNames.RECORDS.value}' AND rm.to_id = {alias}.id "
+                f"AND rp.coll = rm.from_coll AND rp.id = rm.from_id)) "
+                f"WHERE rm.org_id = {alias}.org_id AND rm.coll = '{CollectionNames.ENTITY_RELATIONS.value}' "
+                f"AND rp.coll IN {people} AND rm.doc->>'edgeType' = ANY({param}::text[]) "
+                f"AND rp.doc->>'orgId' = {org_param})")
 
     def same_family(self, child: str, parent: str, param: str) -> str:
         """``param`` is a jsonb array of arrays of record types."""

@@ -37,6 +37,11 @@ LINKED_ZERO_GUARD = ("Record {record_id} has no links you can open; it has {n} s
 INSIDE_ZERO_GUARD = ("Record {record_id} has no sub-items you can open; it links to {n} records you can open: use "
                      "linked_to to count those.")
 
+# --- people in a role -----------------------------------------------------------------------------------------------
+
+ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {role} for their record type, or has not "
+                    "been checked for it yet: whether anyone holds it is unknown, neither a match nor a miss.")
+
 # --- breakdowns -----------------------------------------------------------------------------------------------------
 
 OTHER_GROUP = "(other)"
@@ -67,6 +72,7 @@ __all__ = [
     "MIXED_MEMBERSHIP_MSG",
     "NO_READABLE_PARENT",
     "OTHER_GROUP",
+    "ROLE_NOT_WRITTEN",
     "STALE_MEMBERSHIP",
     "STOPPED_BEFORE_ANY_MSG",
     "TOP_GROUPS_CAPPED",

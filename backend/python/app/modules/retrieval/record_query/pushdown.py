@@ -120,6 +120,9 @@ class Pushdown(TypedDict, total=False):
       for the evaluator to count unknown. A prune of known misses for an
       attribute condition that must hold: the evaluator decides every record
       kept.
+    - ``role_missing``: each entry is a list of person-role edge types; a
+      record with an edge of one of them to a person of the org is dropped
+      (a known miss for "nobody holds the role"), every other record stays.
     - ``any_attributes``: each entry is a list of needles, any of which the
       claim maps must hold (an ``any_of`` of attribute conditions that each
       need their key); a record whose values were never read stays.
@@ -138,6 +141,7 @@ class Pushdown(TypedDict, total=False):
     state_categories: list[list[str]]
     lists: list[PushedList]
     walk: PushedWalk
+    role_missing: list[list[str]]
     attributes: list[PushedAttribute]
     any_attributes: list[list[str]]
     facts: PushedFacts
@@ -239,6 +243,10 @@ def _push(cond: object, out: dict[str, Any]) -> None:
             ends = [x for x in (end, out[cond.field][1]) if x is not None]
             start, end = (max(starts) if starts else None), (min(ends) if ends else None)
         out[cond.field] = [start, end]
+    elif isinstance(cond, PersonCondition) and cond.asks_missing:
+        if cond.person.missing:
+            # A record with an edge of the role is a known miss; every other record stays for the evaluator.
+            out.setdefault("role_missing", []).append(list(role_edges(cond.person.role)))
     elif isinstance(cond, PersonCondition):
         out.setdefault("people", []).append(
             PushedPeople(edges=list(role_edges(cond.person.role)), ids=list(cond.person.ids or ())),
@@ -271,8 +279,11 @@ def _facts(query: RecordQuery) -> PushedFacts:
     people: list[str] = []
     organizations: list[str] = []
     links: list[str] = []
+    role_wide: list[str] = []
     for cond in _decided(query):
-        if isinstance(cond, PersonCondition):
+        if isinstance(cond, PersonCondition) and cond.asks_missing:
+            role_wide += role_edges(cond.person.role)
+        elif isinstance(cond, PersonCondition):
             people += cond.person.ids or ()
         elif isinstance(cond, OrganizationCondition):
             organizations += cond.organization.ids
@@ -291,7 +302,9 @@ def _facts(query: RecordQuery) -> PushedFacts:
         facts["links"] = list(dict.fromkeys(links))
     by = query.group_by
     if by is not None and (by.by_person or by.person_role is not None):
-        facts["person_edges"] = list(role_edges(by.person_role))
+        role_wide += role_edges(by.person_role)
+    if role_wide:
+        facts["person_edges"] = list(dict.fromkeys(role_wide))
     if by is not None and by.organization:
         facts["all_organizations"] = True
     if query.reads_parents:

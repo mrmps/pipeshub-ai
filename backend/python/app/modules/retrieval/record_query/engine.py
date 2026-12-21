@@ -49,7 +49,9 @@ from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import policy
 from app.modules.retrieval.record_query.evaluate import (
     NOT_CLASSIFIED,
+    ROLE_CARRIERS,
     ROLE_OF_EDGE,
+    ROLES_HELD,
     STATE_CATEGORY,
     aggregate_value,
     bounded_groups,
@@ -97,6 +99,7 @@ from app.modules.retrieval.record_query.model import (
 from app.modules.retrieval.record_query.paging import page
 from app.modules.retrieval.record_query.pushdown import Pushdown, PushedWalk, pushdown
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
+from app.modules.retrieval.record_query.role_carriers import known_role_carriers
 from app.modules.retrieval.selection_scope import candidate_filters
 from app.services.graph_db.common.record_query_rows import (
     LINKED_PER_ROW,
@@ -233,6 +236,7 @@ async def run_record_query(
                                      declarations=declarations, walk_node_cap=walk_node_cap)
     pushed = pushdown(query)
     parents = _ParentAdmission(graph_provider, context, window) if (pushed.get("facts") or {}).get("parents") else None
+    carriers = await _role_carriers(graph_provider, context, query, connector_ids)
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
     decided: dict[str, Row | None] = {}
@@ -285,6 +289,11 @@ async def run_record_query(
                 if row is not None:
                     # Claim maps never travel past this point: only bound keys' resolved values do.
                     row = attr.resolve_row(row, attributes)
+                    if carriers is not None:
+                        row[ROLES_HELD] = frozenset(p["role"] for p in row.get("people") or [])
+                        pairs = carriers.get(str(row.get("connectorId") or ""))
+                        if pairs is not None:
+                            row[ROLE_CARRIERS] = pairs
                 decided[k.id] = _without_people(row) if row is not None and not people_and_companies else row
                 admitted_count += row is not None
             if admitted_count >= scan_cap:
@@ -457,6 +466,17 @@ def _parents_as_walks(query: RecordQuery) -> RecordQuery:
     if sum(isinstance(c, ExtensionCondition) and c.name == inside.name for c in where) > 1:
         raise QueryNotRunnable("only one condition per query may walk the hierarchy; ask for one at a time")
     return resolved
+
+
+async def _role_carriers(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str],
+) -> Mapping[str, frozenset[str]] | None:
+    """For a query that asks whether anyone holds a role: the record types each connector writes each role for
+    (``role_carriers``); None when the query asks no such thing. A connector whose set is not known decides nothing,
+    so its records are unknown for the condition."""
+    if not any(isinstance(c, PersonCondition) and c.asks_missing for c in walk_conditions(query.where)):
+        return None
+    return await known_role_carriers(graph_provider, context.org_id, connector_ids)
 
 
 def _qualifiers(query: RecordQuery, walk: HierarchyWalk | None) -> list[str]:
@@ -823,7 +843,9 @@ async def resolve_people(
         return query
     resolved = query.model_copy(deep=True)
     resolved.where = _person_entities_as_people(resolved.where)
-    conditions = [c for c in walk_conditions(resolved.where) if isinstance(c, PersonCondition)]
+    conditions = [c for c in walk_conditions(resolved.where) if isinstance(c, PersonCondition) and not c.asks_missing]
+    if not conditions:
+        return resolved
     if any(not c.person.ids for c in conditions):
         # The tool resolves names first: the engine never guesses who a name is.
         raise QueryNotRunnable("a person condition reached the engine without ids")

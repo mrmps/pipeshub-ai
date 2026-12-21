@@ -222,6 +222,7 @@ from app.services.graph_db.common.org_scope import (
 )
 from app.services.graph_db.common.record_query_fragments import (
     Dialect,
+    fragments_for,
     hierarchy_fragments_for,
 )
 from app.services.graph_db.common.record_query_rows import (
@@ -29616,6 +29617,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 f"EXISTS {{ MATCH (rec)-[pr:ENTITYRELATIONS]-(p:User|Person) WHERE p.id IN $people_{i}_ids "
                 f"AND pr.edgeType IN $people_{i}_edges AND p.orgId = $org_id }}"
             )
+        for i, edges in enumerate(pushed.get("role_missing", [])):
+            params[f"role_missing_{i}"] = list(edges)
+            where.append(fragments_for(Dialect.CYPHER).role_missing("rec", f"role_missing_{i}", "org_id"))
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             params[f"orgs_{i}"] = list(org_ids)
             # A record not classified yet lacks the MENTIONS edges classification

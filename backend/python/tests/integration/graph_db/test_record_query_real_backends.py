@@ -527,6 +527,9 @@ def _holds(g: Graph, name: str, pushed: Pushdown, within: list[dict[str, list[st
     for person in pushed.get("people", []):
         if not any(p["id"] in person["ids"] and p["role"] in person["edges"] for p in row["people"]):
             return False
+    for edges in pushed.get("role_missing", []):
+        if any(p["role"] in edges for p in row["people"]):
+            return False
     waiting = spec.extraction in CLASSIFICATION_UNDECIDED
     for org_ids in pushed.get("organizations", []):
         if not (any(o["id"] in org_ids for o in row["organizations"]) or waiting):
@@ -2204,3 +2207,17 @@ async def test_the_row_read_carries_each_records_parents_of_its_own_family_on_ev
     # Ids only, not yet admitted: the hidden A3 is here, and the engine drops it. A ticket's parent is never a
     # comment or file's parent, and a record group is never a parent.
     assert parents == {"M": ["A1", "A3"], "B2": ["A3"], "R": [], "F1": [], "FX": [], "C2": []}
+
+
+# ---------------------------------------------------------------- nobody in a role
+
+
+@pytest.mark.parametrize("role", ["assignee", "reporter"])
+async def test_the_role_prune_keeps_exactly_the_records_nobody_of_the_org_holds_it_on(seeded: Graph, role: str) -> None:
+    pushed = Pushdown(role_missing=[list(ROLE_EDGES[role])])
+    expected = [r["_key"] for r in _reference(seeded, pushed)]
+    keys, capped = await _scan(seeded, pushed)
+    assert [k.id for k in keys] == expected and capped is False
+    # t5's assignee is another org's member: to this org nobody holds it.
+    assert (seeded.rid("t5") in expected) is (role == "assignee")
+    assert seeded.rid("t1") not in expected

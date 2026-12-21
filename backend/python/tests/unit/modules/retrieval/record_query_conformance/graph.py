@@ -41,6 +41,8 @@ class Node:
     external_id: str | None = None
     iteration_ids: list[str] = field(default_factory=list)
     updated: int = 0
+    # (person-role edge type, person id)
+    people: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -52,6 +54,8 @@ class WorkGraph:
     walk_cap: int = 10_000
     calls: list[str] = field(default_factory=list)
     facts_read: list[str] = field(default_factory=list)
+    # The RECORD_TYPE:EDGE_TYPE pairs each connector writes; a connector left out is not known yet.
+    carriers: dict[str, frozenset[str]] = field(default_factory=dict)
 
     def add(self, node: Node, parent: str | None = None, *, readable: bool = True) -> Node:
         node.updated = node.updated or 1_000 + len(self.nodes)
@@ -116,9 +120,18 @@ class WorkGraph:
             rows = [n for n in rows if n.id in {e.id for e in walk}]
         if "record_types" in pushed:
             rows = [n for n in rows if n.record_type in pushed["record_types"]]
+        for edges in pushed.get("role_missing", []):
+            rows = [n for n in rows if not any(e in edges for e, _ in n.people)]
         rows.sort(key=lambda n: (-n.updated, n.id))
         return RecordCandidates([CandidateKey(n.id, n.updated) for n in rows[: kw["scan_cap"]]],
                                 capped=len(rows) > kw["scan_cap"], walk=walk, walk_capped=capped)
+
+    async def get_role_carriers(self, org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
+        self.calls.append("carriers")
+        return {a: self.carriers.get(a) for a in app_ids}
+
+    async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+        return True
 
     # --- the row read ---------------------------------------------------------------------------------------------
 
@@ -136,7 +149,7 @@ class WorkGraph:
             "recordType": node.record_type, "connectorName": node.connector_name, "connectorId": node.connector_id,
             "recordGroupId": f"group-{node.connector_id}", "createdAt": node.updated, "updatedAt": node.updated,
             "ticket": ticket, "project": {"stateCategory": node.state} if node.record_type == "PROJECT" else None,
-            "people": [], "organizations": [],
+            "people": [{"role": e, "id": pid, "name": pid} for e, pid in node.people], "organizations": [],
             "links": [{"id": b if a == node.id else a, "relation": rel} for a, b, rel in self.links
                       if node.id in (a, b)],
         }

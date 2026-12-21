@@ -213,6 +213,8 @@ class _People(_Strict):
     ids: list[str] | None = Field(default=None, min_length=1)
     # A full name, an email or "me"; the tool resolves it to ids before the engine runs.
     name: str | None = None
+    # True: nobody holds ``role``; False: somebody does. Decided only on records whose connector writes the role.
+    missing: bool | None = None
 
     @field_validator("role")
     @classmethod
@@ -231,15 +233,26 @@ class _People(_Strict):
 
     @model_validator(mode="after")
     def _who(self) -> _People:
+        if self.missing is not None:
+            if self.role is None:
+                raise ValueError('person "missing" needs a "role" (for example assignee)')
+            if self.ids or self.name is not None:
+                raise ValueError('person takes "missing" or a "name"/"ids", not both')
+            return self
         if not self.ids and self.name is None:
             raise ValueError('person takes "name" (a full name, an email or "me") or "ids"')
         return self
 
 
 class PersonCondition(_Strict):
-    """A person, by name, email, ``me`` or ids ``search_entities`` returned, in a role; no role means any."""
+    """A person, by name, email, ``me`` or ids ``search_entities`` returned, in a role; no role means any. With
+    ``missing`` instead, whether anyone holds the role."""
 
     person: _People
+
+    @property
+    def asks_missing(self) -> bool:
+        return self.person.missing is not None
 
 
 class _Range(_Strict):

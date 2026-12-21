@@ -288,6 +288,8 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         return _field(cond, row)
     if isinstance(cond, PersonCondition):
         edges = set(ROLE_EDGES[cond.person.role]) if cond.person.role else set(ROLE_OF_EDGE)
+        if cond.asks_missing:
+            return _role_held(row, edges, str(cond.person.role), missing=bool(cond.person.missing))
         return _person(row, edges, set(cond.person.ids or ()), recall=recall,
                        one_person_role=cond.person.role in SINGLE_PERSON_ROLES)
     if isinstance(cond, MentionCondition):
@@ -356,6 +358,9 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
 # Set on a recall row: the exact ``RECORD_TYPE:EDGE_TYPE`` pairs its connector's
 # records carry (``role_carriers.py``), absent when not known.
 ROLE_CARRIERS = "roleCarriers"
+# Set by the engine before it drops a row's people (a request whose policy shows none): the person-role edge types
+# the record has, so "nobody holds the role" is still decided without naming anyone.
+ROLES_HELD = "rolesHeld"
 
 
 def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool, one_person_role: bool) -> Verdict:
@@ -372,6 +377,21 @@ def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool, one_perso
         # No record of this type from this connector ever has the role: a missed edge is impossible.
         return Verdict(False)
     return Verdict(None, frozenset({"person"}))
+
+
+def _role_held(row: Row, edges: set[str], role: str, *, missing: bool) -> Verdict:
+    """Whether anyone holds ``role`` on ``row``. Nobody is a fact only on a record whose connector writes the role
+    for its record type (``ROLE_CARRIERS``); on any other record, or one whose connector's set is not known yet, no
+    edge says nothing, so the record is unknown, never a match."""
+    held = row.get(ROLES_HELD)
+    if held is None:
+        held = {p["role"] for p in row.get("people") or []}
+    if edges & set(held):
+        return Verdict(not missing)
+    carried = row.get(ROLE_CARRIERS)
+    if carried is None or not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):
+        return Verdict(None, frozenset({role}))
+    return Verdict(missing)
 
 
 def evaluate_all(conditions: list[Condition], row: Row, *, recall: bool = False) -> Verdict:
@@ -583,6 +603,6 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
     return out + ([_group(query, "unknown", f"unknown ({name} not stored)", unknown)] if unknown else [])
 
 
-__all__ = ["OTHER", "bounded_groups", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
+__all__ = ["ROLES_HELD", "ROLE_CARRIERS", "OTHER", "bounded_groups", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
            "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NO_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_value", "evaluate", "evaluate_all",
            "field_value", "groups", "stored_value", "tally"]
