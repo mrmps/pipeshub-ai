@@ -632,7 +632,9 @@ def _count_where(query: RecordQuery, rows: list[Row], matched_ids: frozenset[str
 
 def _notes(query: RecordQuery, walk: HierarchyWalk | None, *, approximate: bool) -> list[str]:
     """What each added condition says it counted."""
-    out = []
+    relations = sorted({c.linked_to.relation for c in walk_conditions(query.where)
+                        if isinstance(c, LinkCondition) and c.linked_to.relation})
+    out = [policy.EITHER_DIRECTION.format(relation=r) for r in relations]
     conditions = registry().conditions
     for cond in _added(query):
         if cond.resolution.matches_nothing:

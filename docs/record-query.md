@@ -56,9 +56,9 @@ graph providers, or the `find_records` agent tool.
 | `health` | value (source names) | project | `Project.health` |
 | `progress` | number, 0-1 | project | `Project.progress` |
 | `start_date`, `target_date`, `completed` | date | project | `Project.startDateTimestamp`, `.targetDateTimestamp`, `.completedAtTimestamp` |
-| `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType` |
+| `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r", decided only where the connector's role carriers say it writes r for the record type (else unknown) |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
-| `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read) |
+| `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
 
 **Other names.** `record_type` `TICKET` is described to the model as an
 issue, ticket, task or story from a tracker or help desk; `issue` is read as

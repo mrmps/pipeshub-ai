@@ -37,6 +37,12 @@ LINKED_ZERO_GUARD = ("Record {record_id} has no links you can open; it has {n} s
 INSIDE_ZERO_GUARD = ("Record {record_id} has no sub-items you can open; it links to {n} records you can open: use "
                      "linked_to to count those.")
 
+# --- links ------------------------------------------------------------------------------------------------------------
+
+# The row read and the scan match a link of a relation in either direction, so the number counts both sides: the
+# line says so until direction is read (a relation is then a verb with an inverse).
+EITHER_DIRECTION = ("Counted in either direction: records with a {relation} link to or from these records.")
+
 # --- people in a role -----------------------------------------------------------------------------------------------
 
 ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {role} for their record type, or has not "
@@ -71,6 +77,7 @@ __all__ = [
     "MAX_ZERO_GUARD_ROOTS",
     "MIXED_MEMBERSHIP_MSG",
     "NO_READABLE_PARENT",
+    "EITHER_DIRECTION",
     "OTHER_GROUP",
     "ROLE_NOT_WRITTEN",
     "STALE_MEMBERSHIP",
