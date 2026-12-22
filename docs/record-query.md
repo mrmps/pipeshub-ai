@@ -638,7 +638,9 @@ connectors write declarations every connector reads as undeclared.
 **The `parent` field** (`Store.PARENT`): the record's one PARENT_CHILD parent
 of its own family, read with the row as ids only (`parentIds`, at most
 `PARENTS_PER_ROW`), then admitted. A parent the asker cannot open reads as no
-parent.
+parent. The recall check admits a possible match's parent the same way, and
+the record index never stores the field: one index document serves every
+asker.
 
 - `{"field": "parent", "in": [ids]}` runs as `inside` at depth 1 over those
   ids: one walk, so the two always answer the same. It goes in the top-level
@@ -717,8 +719,8 @@ and keeps a cursor: at its last row, or at the last record the access check
 admitted before the stop (one that may match nothing), so the next call goes
 further. With neither, it keeps the cursor it was given. It never names a
 candidate the access check refused. A field sort orders rows only once they
-are read, so no place is safe to resume from: the page says it stopped and
-has no cursor. Either way the tool says so in fixed text
+are read, so no place is safe to resume from, even when the page is full: the
+page says it stopped and has no cursor. Either way the tool says so in fixed text
 (`PAGE_STOPPED_MSG`, `PAGE_STOPPED_NO_CURSOR_MSG`), never "More records" and
 never silence.
 

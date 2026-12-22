@@ -237,7 +237,7 @@ async def run_record_query(
     query = await resolve_extensions(graph_provider, context, query, query_id=qid, timeout_seconds=deadline_seconds,
                                      declarations=declarations, walk_node_cap=walk_node_cap)
     pushed = pushdown(query)
-    parents = _ParentAdmission(graph_provider, context, window) if (pushed.get("facts") or {}).get("parents") else None
+    parents = ParentAdmission(graph_provider, context, window) if (pushed.get("facts") or {}).get("parents") else None
     carriers = await _role_carriers(graph_provider, context, query, connector_ids)
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
@@ -345,11 +345,13 @@ async def run_record_query(
     seen_any = bool(admitted_rows) or (walk is not None and bool(walk.members))
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume)
-    if query.limit and not result.next_cursor and not result.page_stopped and (
+    if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
         found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
     ):
         # Candidates were left unread, or read in no order the page follows: no place to resume from is safe, so the
-        # page says it stopped instead of reading as the end of the list.
+        # page says it stopped instead of reading as the end of the list. A full field-sorted page holds only the scan's
+        # prefix, so its cursor would skip an unread record that sorts earlier.
+        result.next_cursor = None
         result.page_stopped = True
     result.stopped = stopped if result.approximate else None
     result.checked_all = not (stopped_early or found.capped or undecided or (walk is not None and walk.approximate))
@@ -532,7 +534,7 @@ def _qualifiers(query: RecordQuery, walk: HierarchyWalk | None) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-class _ParentAdmission:
+class ParentAdmission:
     """Each row's parent, kept only once the access check admits it: a parent the user cannot open reads as none.
     Distinct parent ids are admitted in windows, each once per query."""
 
@@ -1087,6 +1089,6 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, 
 
 __all__ = [
     "DEADLINE_SECONDS", "MAX_TO_CLASSIFY", "NO_PERSON_ID", "SCAN_CAP", "SELF_ID", "TOO_BROAD_MENTION_MSG", "WINDOW",
-    "HierarchyWalk", "QueryNotRunnable", "prune_walk", "resolve_extensions", "resolve_mentions", "resolve_people",
+    "HierarchyWalk", "ParentAdmission", "QueryNotRunnable", "prune_walk", "resolve_extensions", "resolve_mentions", "resolve_people",
     "row_view", "run_record_query",
 ]

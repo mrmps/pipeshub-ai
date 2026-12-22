@@ -494,6 +494,18 @@ async def test_a_page_stopped_with_no_place_to_resume_says_so_rather_than_ending
     assert (page.next_cursor, page.page_stopped, page.approximate) == (None, True, True)
 
 
+async def test_a_full_field_sorted_page_from_a_stopped_scan_keeps_no_cursor(readable: set[str]) -> None:
+    rows, _ = _c19_world(readable)
+    now = [0.0]
+    with clock.use_monotonic(lambda: now[0]):
+        page = await run_record_query(_LoadedRows(rows, now, 30.0), CONTEXT,
+                                      q(where=[{"field": "status", "in": ["open"]}], sort="amount desc", limit=3),
+                                      window=100, deadline_seconds=20)
+    # The page is full, but of the scan's prefix: a record never read may sort before its last row.
+    assert len(page.rows) == 3
+    assert (page.next_cursor, page.page_stopped, page.approximate) == (None, True, True)
+
+
 async def test_the_last_page_of_a_whole_scan_neither_stops_nor_keeps_a_cursor(readable: set[str]) -> None:
     rows, matches = _c19_world(readable)
     query = {"where": [{"field": "status", "in": ["open"]}], "limit": 50}
