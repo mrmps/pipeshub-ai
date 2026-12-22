@@ -619,7 +619,7 @@ function RetryButton({ onClick }: { onClick: () => void }) {
       type="button"
       onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
-      style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--accent-11)', fontSize: 13 }}
+      style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--accent-11)', fontSize: 14 }}
     >
       {t('chat.treeRetry')}
     </button>

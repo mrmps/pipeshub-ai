@@ -290,15 +290,11 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
 
       <Flex direction="column" className="no-scrollbar" style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
         {hasError ? (
-          <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: '#ef4444' }}>
+          <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: 'var(--red-11)' }}>
             {t('chat.failedToLoad')}
           </Text>
         ) : isLoading ? (
-          <Flex direction="column" gap="1">
-            {Array.from({ length: YOUR_CHATS_SKELETON_COUNT }, (_, i) => (
-              <ChatItemSkeleton key={i} />
-            ))}
-          </Flex>
+          <ChatItemSkeleton count={YOUR_CHATS_SKELETON_COUNT} />
         ) : timeGroups.length === 0 && pendingProjectChats.length === 0 ? (
           <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: 'var(--slate-11)' }}>
             {t('chat.projects.noChats')}
